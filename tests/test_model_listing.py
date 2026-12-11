@@ -136,3 +136,22 @@ def test_common_vectors():
         "future",
     ]
     assert ModelFilters.parse({"include": []}).select(fixture) == []
+
+
+@pytest.mark.asyncio
+async def test_astra_and_proxy_alias_remain_configured_not_public_inventory():
+    provider = LiteLLMProvider({
+        "api_base": "https://proxy.invalid/v1",
+        "model_list": ["openai/gpt-6.3-astra", "openai/Team:Astra"],
+    })
+    models = await provider.list_models()
+    assert {model.id for model in models} == {
+        "openai/gpt-6.3-astra", "openai/Team:Astra"
+    }
+    assert provider.get_model_list_info()["source"] == "configured"
+    assert all(
+        model.context_window == 0 and model.max_output_tokens == 0
+        and not model.capabilities
+        for model in models
+    )
+    assert "model_info" not in provider.extra_request_params

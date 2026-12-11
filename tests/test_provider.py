@@ -1233,3 +1233,107 @@ class TestThinkingExtraction:
 
             call_kwargs = mock_litellm.acompletion.call_args[1]
             assert "reasoning_effort" not in call_kwargs
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("effort", ["low", "medium", "high", "xhigh", "max"])
+@pytest.mark.parametrize("streaming", [False, True])
+@pytest.mark.parametrize("drop_params", [False, True])
+async def test_astra_real_sdk_mock_transport(
+    monkeypatch, effort, streaming, drop_params
+):
+    """Exercise real LiteLLM/SDK mapping, even with a stale model catalog.
+
+    The operator declares capabilities for this exact route. The provider must
+    preserve them, not register public API capabilities globally or silently
+    clamp the request to an older model's output limit.
+    """
+    import httpx
+    import litellm
+    from openai import AsyncOpenAI
+    from amplifier_core.message_models import ChatRequest, Message
+
+    monkeypatch.setattr(litellm, "model_cost", {})
+    captured = []
+
+    def handle(request):
+        assert str(request.url) == "https://fixture.invalid/v1/chat/completions"
+        body = json.loads(request.content)
+        captured.append(body)
+        choice = {
+            "index": 0,
+            "message": {"role": "assistant", "content": "ok"},
+            "finish_reason": "stop",
+        }
+        response = {
+            "id": "chatcmpl-astra-fixture",
+            "object": "chat.completion",
+            "created": 0,
+            "model": "gpt-6.3-astra",
+            "choices": [choice],
+            "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+        }
+        if body.get("stream"):
+            response["object"] = "chat.completion.chunk"
+            response["choices"] = [{
+                "index": 0,
+                "delta": {"role": "assistant", "content": "ok"},
+                "finish_reason": "stop",
+            }]
+            return httpx.Response(
+                200,
+                headers={"content-type": "text/event-stream"},
+                text=f"data: {json.dumps(response)}\n\ndata: [DONE]\n\n",
+            )
+        return httpx.Response(200, json=response)
+
+    declared_info = {
+        "reasoning_effort_levels": ["low", "medium", "high", "xhigh", "max"]
+    }
+    async with AsyncOpenAI(
+        api_key="fixture-not-a-secret",
+        base_url="https://fixture.invalid/v1",
+        http_client=httpx.AsyncClient(transport=httpx.MockTransport(handle)),
+        max_retries=0,
+    ) as client:
+        provider = LiteLLMProvider({
+            "default_model": "openai/gpt-6.3-astra",
+            "use_streaming": streaming,
+            "max_retries": 0,
+            "drop_params": drop_params,
+            "extra_request_params": {
+                "client": client,
+                "model_info": declared_info,
+                "service_tier": "priority",
+                # Supported only with no reasoning on some other GPT models.
+                **({"top_p": 0.8} if drop_params else {}),
+            },
+        })
+        request = ChatRequest(
+            messages=[Message(role="user", content="test")],
+            max_output_tokens=128000,
+            reasoning_effort=effort,
+            temperature=0.7 if drop_params else None,
+        )
+        original = request.model_dump()
+        result = await provider.complete(request)
+        assert request.model_dump() == original
+
+    assert result.content[0].text == "ok"
+    assert len(captured) == 1
+    body = captured[0]
+    assert body["model"] == "gpt-6.3-astra"
+    assert body["reasoning_effort"] == effort
+    assert body["max_completion_tokens"] == 128000
+    assert body["service_tier"] == "priority"
+    assert "max_tokens" not in body
+    assert "temperature" not in body
+    assert "top_p" not in body
+    assert "model_info" not in body
+    assert body.get("stream", False) is streaming
+    if streaming:
+        assert body["stream_options"] == {"include_usage": True}
+    assert not litellm.model_cost
+    assert declared_info == {
+        "reasoning_effort_levels": ["low", "medium", "high", "xhigh", "max"]
+    }
