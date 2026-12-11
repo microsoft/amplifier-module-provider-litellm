@@ -112,6 +112,51 @@ openrouter/meta-llama/llama-3-70b
 bedrock/anthropic.claude-3-sonnet-20240229-v1:0
 ```
 
+#### GPT-6.3 Astra
+
+Use the exact LiteLLM route `openai/gpt-6.3-astra` for the public OpenAI API.
+For a proxy or deployment, use its operator-provided exact ID instead; the
+public model's release does not establish availability on that endpoint.
+
+The [public model documentation](https://developers.openai.com/api/docs/models/gpt-6.3-astra.md)
+lists `low`, `medium`, `high`, `xhigh`, and `max` reasoning efforts, a 1,050,000-token
+context window, 922,000 maximum input tokens, and 128,000 maximum output tokens.
+It supports Chat Completions and Fast mode, not pro or Ultrafast mode. These
+public limits are not attached to arbitrary configured aliases by this adapter.
+
+This adapter passes `ChatRequest.reasoning_effort` through to LiteLLM. LiteLLM
+owns model detection, sampling restrictions, and the Chat Completions mapping of
+`max_output_tokens` (via `max_tokens`) to `max_completion_tokens`. No output limit
+is clamped to an older GPT model's limit here.
+
+An SDK catalog can lag a new model. With LiteLLM 1.113.2's bundled catalog,
+`gpt-6.3-astra` has no entry and `xhigh` is silently dropped when
+`drop_params: true` (the default). On SDK versions supporting per-request
+`model_info.reasoning_effort_levels`, declare the selected endpoint's verified
+efforts through the existing escape hatch:
+
+```yaml
+default_model: openai/gpt-6.3-astra
+extra_request_params:
+  model_info:
+    reasoning_effort_levels: [low, medium, high, xhigh, max]
+  reasoning_effort: xhigh
+  service_tier: priority  # Optional Fast mode; changes billing
+```
+
+`extra_request_params.reasoning_effort` overrides the effort on `ChatRequest`;
+omit it to retain per-request selection. `model_info` is SDK-local metadata, not
+an HTTP request field, a model registration, or a claim of account entitlement.
+For proxies, declare only the efforts that the operator confirms. This adapter
+does not inject OpenAI's public capabilities into proxy/deployment metadata.
+Older SDK versions may need an operator-selected compatible release; the
+adapter's dependency floor is not evidence of new-model SDK support.
+
+Setting `drop_params: false` surfaces SDK parameter errors instead of silently
+dropping unsupported settings; do not combine that diagnostic setting with
+unsupported sampling parameters. No live access is implied by the mocked
+transport regression tests.
+
 ### All config keys
 
 The setup wizard prompts for `api_key`, `api_base`, and `default_model`
