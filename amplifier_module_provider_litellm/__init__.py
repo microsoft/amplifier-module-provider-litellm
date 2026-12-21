@@ -7,8 +7,8 @@ needed — if the env var is set, the provider works.
 Usage as an Amplifier module:
     Module type: provider
     Config keys:
-        model: default model name (e.g. "anthropic/claude-opus-4-6")
-        timeout: request timeout in seconds (default: 300)
+        default_model: default model name (e.g. "anthropic/claude-sonnet-5-6")
+        timeout: optional request timeout in seconds (default: None / unbounded read)
         drop_params: allow litellm to drop unsupported params (default: true)
 """
 

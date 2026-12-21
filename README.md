@@ -28,7 +28,7 @@ config:
     - module: provider-litellm
       source: amplifier-module-provider-litellm
       config:
-        default_model: anthropic/claude-opus-4-6  # optional
+        default_model: anthropic/claude-sonnet-5-6  # optional
         timeout: 300                                # optional
 ```
 
@@ -103,7 +103,8 @@ parameters and explicitly selected hidden models are unchanged.
 Use litellm's model naming convention:
 
 ```
-anthropic/claude-opus-4-6
+anthropic/claude-sonnet-5-6
+anthropic/claude-opus-5-6
 openai/gpt-4o
 gemini/gemini-2.5-pro
 ollama/llama3.2
@@ -157,6 +158,70 @@ dropping unsupported settings; do not combine that diagnostic setting with
 unsupported sampling parameters. No live access is implied by the mocked
 transport regression tests.
 
+#### Claude Opus 5.6 and Sonnet 5.6
+
+Use the exact LiteLLM routes `anthropic/claude-opus-5-6` and
+`anthropic/claude-sonnet-5-6` for the public Anthropic API. For a proxy or
+cloud deployment (such as Bedrock or Vertex), use its operator-provided exact
+ID instead; the public models' release does not establish availability on that
+endpoint.
+
+Both models offer a 1,000,000-token context window, 128,000 maximum output
+tokens, and always-on adaptive thinking with `low`, `medium` (default),
+`high`, `xhigh`, and `max` reasoning efforts. They reject sampling parameters
+(`temperature`, `top_p`, `top_k`), disabled/between-tools thinking, and forced
+`tool_choice`. These public limits are not attached to arbitrary configured
+aliases by this adapter.
+
+This adapter passes `ChatRequest.reasoning_effort` and `max_output_tokens`
+through to LiteLLM without clamping to older model limits. An SDK catalog can
+lag a new model (for example, LiteLLM 1.114.2 has no exact bundled catalog
+entries for `claude-opus-5-6` or `claude-sonnet-5-6`, so fallback
+generalization leaves sampling-parameter rejection unset and still treats
+Sonnet as supporting `between_tools`; older SDK versions may drop
+`reasoning_effort` / `xhigh` / `max` under `drop_params: true` or return
+`False` from `litellm.supports_vision()`). Until your LiteLLM SDK catalog
+recognizes 5.6:
+
+- Omit `temperature`, `top_p`, and `top_k`, and do not send
+  `reasoning_effort: none` or `thinking: {type: disabled}`.
+- Set `drop_params: false` to fail fast on SDK parameter mismatches rather
+  than silently dropping unsupported settings, or pass Anthropic-native
+  `thinking` / `output_config` explicitly through `extra_request_params`:
+
+```yaml
+default_model: anthropic/claude-sonnet-5-6
+drop_params: false
+extra_request_params:
+  thinking:
+    type: adaptive
+    display: summarized
+    block_binding:
+      prefix_mismatch_behavior: drop_block
+  output_config:
+    effort: xhigh
+```
+
+`extra_request_params.output_config` overrides per-request effort; omit it to
+retain `ChatRequest.reasoning_effort`. Older SDK versions may require an
+operator-selected compatible LiteLLM release for 5.6 support and vision
+admission; this adapter's dependency floor is not evidence of new-model SDK
+support.
+
+**Streaming keepalive caveat (LiteLLM `/chat/completions`):** On Claude Opus
+5.6 and Sonnet 5.6, `thinking.display: "summarized"` no longer streams summary
+tokens during reasoning (each summary arrives after reasoning completes).
+Anthropic's `/v1/messages` stream emits empty `thinking_delta` keepalive
+events while reasoning runs, but LiteLLM's `/chat/completions` translation
+route drops those empty deltas, which can cause intermediate proxies, load
+balancers, or clients to time out during long reasoning turns. When routing
+through LiteLLM proxy's `/chat/completions` endpoint, Anthropic recommends
+setting `sse_keepalive_ping_interval_seconds: 15` on the LiteLLM proxy, or
+using Anthropic's native `/v1/messages` endpoint directly (e.g. via
+`provider-anthropic`).
+
+No live access is implied by the mocked transport regression tests.
+
 ### All config keys
 
 The setup wizard prompts for `api_key`, `api_base`, and `default_model`
@@ -165,10 +230,10 @@ fully supported config key -- set it directly in `settings.yaml`.
 
 | Key | Type | Default | Notes |
 | --- | --- | --- | --- |
-| `default_model` | string | `anthropic/claude-opus-4-6` | Canonical key. `model` is accepted as a read-alias for backwards compatibility. |
+| `default_model` | string | `anthropic/claude-sonnet-5-6` | Canonical key. `model` is accepted as a read-alias for backwards compatibility. |
 | `api_base` | string | `$LITELLM_API_BASE` | Base URL for self-hosted endpoints |
 | `api_key` | string | env-var / `"not-needed"` | |
-| `timeout` | float (seconds) | `300` | |
+| `timeout` | float (seconds) | `None` | No default read/elapsed deadline (connect/pool stay bounded at 5s). Set explicitly to enforce a timeout; invalid numeric strings warn and fall back to `300.0`. |
 | `drop_params` | bool | `True` | Let litellm silently drop params a given provider doesn't support |
 | `raw_debug` | bool | `False` | Attach a redacted copy of the litellm kwargs to the `llm:request` event |
 | `overloaded_delay_multiplier` | float | `10.0` | Extra backoff multiplier applied to "overloaded" errors |
