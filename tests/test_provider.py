@@ -25,7 +25,7 @@ class TestProviderInit:
     def test_defaults(self):
         p = LiteLLMProvider()
         assert p.name == "litellm"
-        assert p.default_model == "anthropic/claude-opus-4-6"
+        assert p.default_model == "anthropic/claude-sonnet-5-6"
         assert p._timeout is None
         assert p._drop_params is True
         assert p.coordinator is None
@@ -80,6 +80,10 @@ class TestProviderInfo:
         assert "streaming" in info.capabilities  # streaming implemented
         assert info.credential_env_vars == []
         assert len(info.config_fields) >= 1
+        assert info.defaults["model"] == "anthropic/claude-sonnet-5-6"
+        assert info.defaults["timeout"] is None
+        model_field = next(f for f in info.config_fields if f.id == "default_model")
+        assert model_field.default == "anthropic/claude-sonnet-5-6"
 
 
 class TestListModels:
@@ -1337,3 +1341,198 @@ async def test_astra_real_sdk_mock_transport(
     assert declared_info == {
         "reasoning_effort_levels": ["low", "medium", "high", "xhigh", "max"]
     }
+
+
+def _claude_5_6_sse_body(wire_model: str) -> str:
+    """Build an Anthropic SSE stream with an empty keepalive thinking_delta and summary."""
+    start = json.dumps({
+        "type": "message_start",
+        "message": {
+            "id": "msg_56_fixture", "type": "message", "role": "assistant",
+            "model": wire_model, "content": [], "stop_reason": None,
+            "usage": {"input_tokens": 10, "output_tokens": 0},
+        },
+    })
+    events = [
+        ("message_start", start),
+        ("content_block_start", '{"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}'),
+        ("content_block_delta", '{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":""}}'),
+        ("content_block_delta", '{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"reasoning summary"}}'),
+        ("content_block_delta", '{"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"sig_fixture"}}'),
+        ("content_block_stop", '{"type":"content_block_stop","index":0}'),
+        ("content_block_start", '{"type":"content_block_start","index":1,"content_block":{"type":"text","text":""}}'),
+        ("content_block_delta", '{"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"ok"}}'),
+        ("content_block_stop", '{"type":"content_block_stop","index":1}'),
+        ("message_delta", '{"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"output_tokens":4}}'),
+        ("message_stop", '{"type":"message_stop"}'),
+    ]
+    return "".join(f"event: {name}\ndata: {data}\n\n" for name, data in events)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "model",
+    ["anthropic/claude-opus-5-6", "anthropic/claude-sonnet-5-6"],
+)
+@pytest.mark.parametrize("effort", ["low", "medium", "high", "xhigh", "max"])
+@pytest.mark.parametrize("streaming", [False, True])
+@pytest.mark.parametrize("drop_params", [False, True])
+async def test_claude_5_6_real_sdk_mock_transport(
+    monkeypatch, model, effort, streaming, drop_params
+):
+    """Exercise real LiteLLM Anthropic mapping for Claude 5.6 with an empty model catalog."""
+    import httpx
+    import litellm
+    from litellm.llms.custom_httpx.http_handler import AsyncHTTPHandler
+    from amplifier_core.message_models import ChatRequest, Message, TextBlock, ThinkingBlock
+
+    monkeypatch.setattr(litellm, "model_cost", {})
+    wire_model = model.split("/", 1)[1]
+    captured = []
+
+    async def handle(request):
+        assert str(request.url) == "https://fixture.invalid/v1/messages"
+        body = json.loads(request.content)
+        captured.append(body)
+        if body.get("stream"):
+            return httpx.Response(
+                200,
+                request=request,
+                headers={"content-type": "text/event-stream"},
+                text=_claude_5_6_sse_body(wire_model),
+            )
+        return httpx.Response(
+            200,
+            request=request,
+            json={
+                "id": "msg_56_fixture", "type": "message", "role": "assistant",
+                "model": wire_model,
+                "content": [
+                    {"type": "thinking", "thinking": "reasoning summary", "signature": "sig_fixture"},
+                    {"type": "text", "text": "ok"},
+                ],
+                "stop_reason": "end_turn", "stop_sequence": None,
+                "usage": {"input_tokens": 10, "output_tokens": 4},
+            },
+        )
+
+    client = AsyncHTTPHandler()
+    await client.client.aclose()
+    client.client = httpx.AsyncClient(transport=httpx.MockTransport(handle))
+    try:
+        provider = LiteLLMProvider({
+            "default_model": model,
+            "api_key": "fixture-not-a-secret",
+            "api_base": "https://fixture.invalid",
+            "use_streaming": streaming,
+            "max_retries": 0,
+            "drop_params": drop_params,
+            "extra_request_params": {"client": client},
+        })
+        request = ChatRequest(
+            messages=[Message(role="user", content="test")],
+            max_output_tokens=128000,
+            reasoning_effort=effort,
+        )
+        original = request.model_dump()
+        result = await provider.complete(request)
+        assert request.model_dump() == original
+    finally:
+        await client.client.aclose()
+
+    thinking_blocks = [b for b in result.content if isinstance(b, ThinkingBlock)]
+    text_blocks = [b for b in result.content if isinstance(b, TextBlock)]
+    assert [b.thinking for b in thinking_blocks] == ["reasoning summary"]
+    assert [b.text for b in text_blocks] == ["ok"]
+
+    assert len(captured) == 1
+    body = captured[0]
+    assert body["model"] == wire_model
+    assert body["max_tokens"] == 128000
+    assert body["thinking"] == {"type": "adaptive", "display": "summarized"}
+    assert body["output_config"] == {"effort": effort}
+    assert "temperature" not in body
+    assert "top_p" not in body
+    assert body.get("stream", False) is streaming
+    assert not litellm.model_cost
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "model",
+    ["anthropic/claude-opus-5-6", "anthropic/claude-sonnet-5-6"],
+)
+async def test_claude_5_6_catalog_workaround_extra_request_params(monkeypatch, model):
+    """Verify drop_params=False + extra_request_params escape hatch for unrecognized 5.6."""
+    import httpx
+    import litellm
+    from litellm.llms.custom_httpx.http_handler import AsyncHTTPHandler
+    from amplifier_core.message_models import ChatRequest, Message
+
+    monkeypatch.setattr(litellm, "model_cost", {})
+    wire_model = model.split("/", 1)[1]
+    captured_bodies = []
+    captured_headers = []
+
+    async def handle(request):
+        assert str(request.url) == "https://fixture.invalid/v1/messages"
+        captured_bodies.append(json.loads(request.content))
+        captured_headers.append(dict(request.headers))
+        return httpx.Response(
+            200,
+            request=request,
+            json={
+                "id": "msg_56_workaround",
+                "type": "message",
+                "role": "assistant",
+                "model": wire_model,
+                "content": [{"type": "text", "text": "ok"}],
+                "stop_reason": "end_turn",
+                "stop_sequence": None,
+                "usage": {"input_tokens": 5, "output_tokens": 2},
+            },
+        )
+
+    thinking_override = {
+        "type": "adaptive",
+        "display": "summarized",
+        "block_binding": {"prefix_mismatch_behavior": "drop_block"},
+    }
+    output_config_override = {"effort": "xhigh"}
+
+    client = AsyncHTTPHandler()
+    await client.client.aclose()
+    client.client = httpx.AsyncClient(transport=httpx.MockTransport(handle))
+    try:
+        provider = LiteLLMProvider({
+            "default_model": model,
+            "api_key": "fixture-not-a-secret",
+            "api_base": "https://fixture.invalid",
+            "use_streaming": False,
+            "max_retries": 0,
+            "drop_params": False,
+            "extra_request_params": {
+                "client": client,
+                "thinking": thinking_override,
+                "output_config": output_config_override,
+            },
+        })
+        request = ChatRequest(
+            messages=[Message(role="user", content="test")],
+            max_output_tokens=128000,
+        )
+        result = await provider.complete(request)
+    finally:
+        await client.client.aclose()
+
+    assert result.content[0].text == "ok"
+    assert len(captured_bodies) == 1
+    body = captured_bodies[0]
+    assert body["model"] == wire_model
+    assert body["max_tokens"] == 128000
+    assert body["thinking"] == thinking_override
+    assert body["output_config"] == output_config_override
+    assert "thinking-binding-controls-2026-08-01" in captured_headers[0].get(
+        "anthropic-beta", ""
+    )
+    assert not litellm.model_cost

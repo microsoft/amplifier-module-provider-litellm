@@ -5,7 +5,7 @@ litellm reads API keys from standard environment variables:
     GROQ_API_KEY, OPENROUTER_API_KEY, OLLAMA_API_BASE, etc.
 
 Model names follow litellm conventions:
-    anthropic/claude-opus-4-6, openai/gpt-4o, gemini/gemini-2.0-flash,
+    anthropic/claude-sonnet-5-6, openai/gpt-4o, gemini/gemini-2.0-flash,
     ollama/llama3.2, openrouter/meta-llama/llama-3-70b, etc.
 """
 
@@ -258,7 +258,7 @@ class LiteLLMProvider:
         self.default_model: str = (
             self.config.get("default_model")
             or self.config.get("model")
-            or "anthropic/claude-opus-4-6"
+            or "anthropic/claude-sonnet-5-6"
         )
         # None removes the model-work deadline; keep explicit limits opt-in.
         # Do not pass bare None to LiteLLM: older versions substitute their own
@@ -375,9 +375,9 @@ class LiteLLMProvider:
                     id="default_model",
                     display_name="Default Model",
                     field_type="text",
-                    prompt="Default model (e.g. anthropic/claude-opus-4-6, openai/gpt-4o, gemini/gemini-2.5-flash)",
+                    prompt="Default model (e.g. anthropic/claude-sonnet-5-6, openai/gpt-4o, gemini/gemini-2.5-flash)",
                     required=False,
-                    default="anthropic/claude-opus-4-6",
+                    default="anthropic/claude-sonnet-5-6",
                 ),
             ],
         )

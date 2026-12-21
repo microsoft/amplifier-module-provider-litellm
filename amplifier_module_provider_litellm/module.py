@@ -22,8 +22,8 @@ async def mount(coordinator: ModuleCoordinator, config: dict[str, Any] | None = 
     Args:
         coordinator: Amplifier ModuleCoordinator.
         config: Optional provider config. Keys:
-            model: default model (e.g. "anthropic/claude-opus-4-6")
-            timeout: request timeout seconds (default: 300)
+            default_model: default model (e.g. "anthropic/claude-sonnet-5-6")
+            timeout: optional request timeout seconds (default: None / unbounded read)
             drop_params: let litellm drop unsupported params (default: true)
             max_retries: retry count for transient errors (default: 3)
             api_base: base URL for self-hosted endpoints (e.g. "http://localhost:8080")
